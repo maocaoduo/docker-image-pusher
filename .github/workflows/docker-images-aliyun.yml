@@ -56,7 +56,54 @@ jobs:
 
     - name: Build and push image Aliyun
       run: |
-        docker login -u $ALIYUN_REGISTRY_USER -p $ALIYUN_REGISTRY_PASSWORD $ALIYUN_REGISTRY
+        printf '%s' "$ALIYUN_REGISTRY_PASSWORD" | docker login -u "$ALIYUN_REGISTRY_USER" --password-stdin "$ALIYUN_REGISTRY"
+
+        parse_image_line() {
+            local raw_line="$1"
+            local parts=()
+            platform=""
+            image=""
+
+            read -r -a parts <<< "$raw_line"
+            case "${#parts[@]}" in
+                1)
+                    image="${parts[0]}"
+                    ;;
+                2)
+                    if [[ "${parts[0]}" == --platform=* ]]; then
+                        platform="${parts[0]#--platform=}"
+                        image="${parts[1]}"
+                    else
+                        echo "Invalid image entry: $raw_line" >&2
+                        return 1
+                    fi
+                    ;;
+                3)
+                    if [[ "${parts[0]}" == "--platform" ]]; then
+                        platform="${parts[1]}"
+                        image="${parts[2]}"
+                    else
+                        echo "Invalid image entry: $raw_line" >&2
+                        return 1
+                    fi
+                    ;;
+                *)
+                    echo "Invalid image entry: $raw_line" >&2
+                    return 1
+                    ;;
+            esac
+
+            if [[ ! "$image" =~ ^[A-Za-z0-9._:/@-]+$ ]]; then
+                echo "Invalid image reference: $image" >&2
+                return 1
+            fi
+
+            if [[ -n "$platform" && ! "$platform" =~ ^[A-Za-z0-9._/-]+$ ]]; then
+                echo "Invalid platform: $platform" >&2
+                return 1
+            fi
+        }
+
         # 数据预处理,判断镜像是否重名
         declare -A duplicate_images
         declare -A temp_map
@@ -68,7 +115,7 @@ jobs:
             fi
             
             # 获取镜像的完整名称，例如kasmweb/nginx:1.25.3（命名空间/镜像名:版本号）
-            image=$(echo "$line" | awk '{print $NF}')
+            parse_image_line "$line" || exit 1
             # 将@sha256:等字符删除
             image="${image%%@*}"
             echo "image $image"
@@ -106,8 +153,12 @@ jobs:
             fi
         
             echo "docker pull $line"
-            docker pull $line
-            platform=$(echo "$line" | awk -F'--platform[ =]' '{if (NF>1) print $2}' | awk '{print $1}')
+            parse_image_line "$line" || exit 1
+            if [ -z "$platform" ]; then
+                docker pull "$image"
+            else
+                docker pull --platform "$platform" "$image"
+            fi
             echo "platform is $platform"
             # 如果存在架构信息 将架构信息拼到镜像名称前面
             if [ -z "$platform" ]; then
@@ -116,8 +167,6 @@ jobs:
                 platform_prefix="${platform//\//_}_"
             fi
             echo "platform_prefix is $platform_prefix"
-            # 获取镜像的完整名称，例如kasmweb/nginx:1.25.3（命名空间/镜像名:版本号）
-            image=$(echo "$line" | awk '{print $NF}')
 
             # 获取 镜像名:版本号  例如nginx:1.25.3
             image_name_tag=$(echo "$image" | awk -F'/' '{print $NF}')
@@ -141,22 +190,22 @@ jobs:
             latest_image="$ALIYUN_REGISTRY/$ALIYUN_NAME_SPACE/$platform_prefix$name_space_prefix$image_name:latest"
             
             echo "docker tag $image $new_image"
-            docker tag $image $new_image
+            docker tag "$image" "$new_image"
             echo "docker push $new_image"
-            docker push $new_image
+            docker push "$new_image"
 
             echo "docker tag $image $latest_image"
-            docker tag $image $latest_image
+            docker tag "$image" "$latest_image"
             echo "docker push $latest_image"
-            docker push $latest_image
+            docker push "$latest_image"
                     
             echo "开始清理磁盘空间"
             echo "=============================================================================="
             
             df -hT
             echo "=============================================================================="
-            docker rmi $image
-            docker rmi $new_image
+            docker rmi "$image"
+            docker rmi "$new_image"
             echo "磁盘空间清理完毕"
             echo "=============================================================================="
             df -hT
