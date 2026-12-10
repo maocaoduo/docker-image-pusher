@@ -60,6 +60,8 @@ jobs:
         # 数据预处理,判断镜像是否重名
         declare -A duplicate_images
         declare -A temp_map
+        declare -A latest_tag_counts
+        declare -A latest_target_tags
         while IFS= read -r line || [ -n "$line" ]; do
             # 忽略空行与注释
             [[ -z "$line" ]] && continue
@@ -95,6 +97,41 @@ jobs:
                 # 存镜像的命名空间
                 temp_map[$image_name]=$name_space
             fi       
+        done < images.txt
+
+        while IFS= read -r line || [ -n "$line" ]; do
+            # 忽略空行与注释
+            [[ -z "$line" ]] && continue
+            if echo "$line" | grep -q '^\s*#'; then
+                continue
+            fi
+
+            platform=$(echo "$line" | awk -F'--platform[ =]' '{if (NF>1) print $2}' | awk '{print $1}')
+            if [ -z "$platform" ]; then
+                platform_prefix=""
+            else
+                platform_prefix="${platform//\//_}_"
+            fi
+
+            image=$(echo "$line" | awk '{print $NF}')
+            image_name_tag=$(echo "$image" | awk -F'/' '{print $NF}')
+            name_space=$(echo "$image" | awk -F'/' '{if (NF==3) print $2; else if (NF==2) print $1; else print ""}')
+            image_name=$(echo "$image_name_tag" | awk -F':' '{print $1}')
+
+            name_space_prefix=""
+            if [[ -n "${duplicate_images[$image_name]}" ]]; then
+               if [[ -n "${name_space}" ]]; then
+                  name_space_prefix="${name_space}_"
+               fi
+            fi
+
+            image_name_tag="${image_name_tag%%@*}"
+            latest_key="$platform_prefix$name_space_prefix$image_name"
+            tag_key="$latest_key|$image_name_tag"
+            if [[ -z "${latest_target_tags[$tag_key]+set}" ]]; then
+                latest_target_tags[$tag_key]="true"
+                latest_tag_counts[$latest_key]=$(( ${latest_tag_counts[$latest_key]:-0} + 1 ))
+            fi
         done < images.txt
         
         
@@ -145,10 +182,15 @@ jobs:
             echo "docker push $new_image"
             docker push $new_image
 
-            echo "docker tag $image $latest_image"
-            docker tag $image $latest_image
-            echo "docker push $latest_image"
-            docker push $latest_image
+            latest_key="$platform_prefix$name_space_prefix$image_name"
+            if [[ "${latest_tag_counts[$latest_key]:-0}" -eq 1 ]]; then
+                echo "docker tag $image $latest_image"
+                docker tag $image $latest_image
+                echo "docker push $latest_image"
+                docker push $latest_image
+            else
+                echo "skip latest tag for $latest_image because multiple versions map to the same latest tag"
+            fi
                     
             echo "开始清理磁盘空间"
             echo "=============================================================================="
