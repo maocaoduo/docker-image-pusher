@@ -60,6 +60,8 @@ jobs:
         # 数据预处理,判断镜像是否重名
         declare -A duplicate_images
         declare -A temp_map
+        declare -A duplicate_latest_images
+        declare -A latest_target_map
         while IFS= read -r line || [ -n "$line" ]; do
             # 忽略空行与注释
             [[ -z "$line" ]] && continue
@@ -95,6 +97,41 @@ jobs:
                 # 存镜像的命名空间
                 temp_map[$image_name]=$name_space
             fi       
+        done < images.txt
+
+        # 找出会写入同一个 latest tag 的不同源镜像，避免后处理静默覆盖先处理的镜像
+        while IFS= read -r line || [ -n "$line" ]; do
+            # 忽略空行与注释
+            [[ -z "$line" ]] && continue
+            if echo "$line" | grep -q '^\s*#'; then
+                continue
+            fi
+
+            platform=$(echo "$line" | awk -F'--platform[ =]' '{if (NF>1) print $2}' | awk '{print $1}')
+            if [ -z "$platform" ]; then
+                platform_prefix=""
+            else
+                platform_prefix="${platform//\//_}_"
+            fi
+            image=$(echo "$line" | awk '{print $NF}')
+            image="${image%%@*}"
+            image_name_tag=$(echo "$image" | awk -F'/' '{print $NF}')
+            name_space=$(echo "$image" | awk -F'/' '{if (NF==3) print $2; else if (NF==2) print $1; else print ""}')
+            image_name=$(echo "$image_name_tag" | awk -F':' '{print $1}')
+
+            name_space_prefix=""
+            if [[ -n "${duplicate_images[$image_name]}" ]]; then
+               if [[ -n "${name_space}" ]]; then
+                  name_space_prefix="${name_space}_"
+               fi
+            fi
+
+            latest_target="$platform_prefix$name_space_prefix$image_name:latest"
+            if [[ -n "${latest_target_map[$latest_target]}" && "${latest_target_map[$latest_target]}" != "$image" ]]; then
+                duplicate_latest_images[$latest_target]="true"
+            else
+                latest_target_map[$latest_target]=$image
+            fi
         done < images.txt
         
         
@@ -145,10 +182,15 @@ jobs:
             echo "docker push $new_image"
             docker push $new_image
 
-            echo "docker tag $image $latest_image"
-            docker tag $image $latest_image
-            echo "docker push $latest_image"
-            docker push $latest_image
+            latest_target="$platform_prefix$name_space_prefix$image_name:latest"
+            if [[ -n "${duplicate_latest_images[$latest_target]}" ]]; then
+                echo "skip pushing $latest_image because multiple source images map to this latest tag"
+            else
+                echo "docker tag $image $latest_image"
+                docker tag $image $latest_image
+                echo "docker push $latest_image"
+                docker push $latest_image
+            fi
                     
             echo "开始清理磁盘空间"
             echo "=============================================================================="
