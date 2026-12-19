@@ -155,8 +155,11 @@ jobs:
             
             df -hT
             echo "=============================================================================="
-            docker rmi $image
-            docker rmi $new_image
+            docker rmi "$image"
+            docker rmi "$new_image"
+            if [[ "$latest_image" != "$new_image" ]]; then
+                docker rmi "$latest_image"
+            fi
             echo "磁盘空间清理完毕"
             echo "=============================================================================="
             df -hT
